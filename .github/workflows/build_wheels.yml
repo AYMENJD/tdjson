@@ -11,7 +11,8 @@ jobs:
       LATEST_TDLIB_VERSION: ${{ steps.vars.outputs.LATEST_TDLIB_VERSION }}
       LATEST_TDLIB_COMMIT_HASH: ${{ steps.vars.outputs.LATEST_TDLIB_COMMIT_HASH }}
       PYPI_RELEASE_VERSION: ${{ steps.vars.outputs.PYPI_RELEASE_VERSION }}
-      AWSLC_VERSION: ${{ steps.awslc.outputs.AWSLC_VERSION }}
+      AWSLC_VERSION: ${{ steps.deps.outputs.AWSLC_VERSION }}
+      ZLIB_NG_VERSION: ${{ steps.deps.outputs.ZLIB_NG_VERSION }}
 
     steps:
       - uses: actions/checkout@v6
@@ -35,20 +36,27 @@ jobs:
           echo "LATEST_TDLIB_VERSION=$LATEST_TDLIB_VERSION" >> $GITHUB_OUTPUT
           echo "PYPI_RELEASE_VERSION=$PYPI_RELEASE_VERSION" >> $GITHUB_OUTPUT
 
-      - name: Fetch AWS-LC version
-        id: awslc
+      - name: Fetch dependency versions
+        id: deps
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          AWSLC_VERSION=$(curl -fsSL \
-            -H "Authorization: Bearer $GH_TOKEN" \
-            -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/aws/aws-lc/releases/latest" |
-            jq -er '.tag_name | strings | select(length > 0)' | sed 's/^v//')
+          release_tag() {
+            curl -fsSL \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/$1/releases/latest" |
+              jq -er '.tag_name | strings | select(length > 0)'
+          }
+
+          AWSLC_VERSION=$(release_tag aws/aws-lc | sed 's/^v//')
+          ZLIB_NG_VERSION=$(release_tag zlib-ng/zlib-ng)
 
           echo "AWS-LC version: $AWSLC_VERSION"
+          echo "zlib-ng version: $ZLIB_NG_VERSION"
           echo "AWSLC_VERSION=$AWSLC_VERSION" >> $GITHUB_OUTPUT
+          echo "ZLIB_NG_VERSION=$ZLIB_NG_VERSION" >> $GITHUB_OUTPUT
 
       - name: Apply version changes
         run: |
@@ -75,6 +83,7 @@ jobs:
     env:
       CIBW_ENVIRONMENT: >
         AWSLC_VERSION=${{ needs.prepare.outputs.AWSLC_VERSION }}
+        ZLIB_NG_VERSION=${{ needs.prepare.outputs.ZLIB_NG_VERSION }}
         DEPS_DIR=/host/home/runner/deps
 
     steps:
@@ -98,7 +107,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/deps
-          key: deps-${{ matrix.runner }}-${{ needs.prepare.outputs.AWSLC_VERSION }}-${{ hashFiles('.github/workflows/scripts/before-all-linux-64.sh') }}
+          key: deps-${{ matrix.runner }}-${{ needs.prepare.outputs.AWSLC_VERSION }}-${{ needs.prepare.outputs.ZLIB_NG_VERSION }}-${{ hashFiles('.github/workflows/scripts/before-all-linux-64.sh') }}
 
       - name: Build wheels
         run: |
@@ -116,6 +125,7 @@ jobs:
     runs-on: windows-2022
     env:
       AWSLC_VERSION: ${{ needs.prepare.outputs.AWSLC_VERSION }}
+      ZLIB_NG_VERSION: ${{ needs.prepare.outputs.ZLIB_NG_VERSION }}
 
     steps:
       - uses: actions/checkout@v6
@@ -140,7 +150,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: C:/deps
-          key: deps-windows-${{ env.AWSLC_VERSION }}-${{ hashFiles('.github/workflows/build_wheels.yml') }}
+          key: deps-windows-${{ env.AWSLC_VERSION }}-${{ env.ZLIB_NG_VERSION }}-${{ hashFiles('.github/workflows/build_wheels.yml') }}
 
       - name: Install NASM
         if: steps.deps.outputs.cache-hit != 'true'
@@ -168,7 +178,19 @@ jobs:
           cmake --build . --config Release --target install -j
           cd ../.. && rm -rf aws-lc
 
-      - name: Build gperf and zlib
+      - name: Build zlib-ng
+        if: steps.deps.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          curl -fL -o zlib-ng.tar.gz "https://github.com/zlib-ng/zlib-ng/archive/refs/tags/$ZLIB_NG_VERSION.tar.gz"
+          mkdir zlib-ng
+          /c/Windows/System32/tar.exe -xf zlib-ng.tar.gz --strip-components=1 -C zlib-ng
+          rm zlib-ng.tar.gz
+          cmake -S zlib-ng -B zlib-ng/build -A x64 -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=C:/deps -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=OFF -DZLIB_COMPAT=ON -DBUILD_TESTING=OFF
+          cmake --build zlib-ng/build --config Release --target install -j
+          rm -rf zlib-ng
+
+      - name: Build gperf
         if: steps.deps.outputs.cache-hit != 'true'
         shell: bash
         run: |
@@ -176,7 +198,7 @@ jobs:
           cd deps
           cat << EOF > vcpkg.json
           {
-            "dependencies": [ "gperf", "zlib" ],
+            "dependencies": [ "gperf" ],
             "builtin-baseline": "afb2279ad78a7c29b5293d989b9a1a2ca00000cf"
           }
           EOF
@@ -206,13 +228,12 @@ jobs:
           rm -rf build
           mkdir build
           cd build
-          cmake -A x64 -DTD_ENABLE_MULTI_PROCESSOR_COMPILATION=ON -DTD_ENABLE_PCH=ON -DOPENSSL_ROOT_DIR=C:/deps -DZLIB_ROOT=C:/deps/vcpkg_installed/x64-windows -DGPERF_EXECUTABLE=C:/deps/vcpkg_installed/x64-windows/tools/gperf.exe -DCMAKE_INSTALL_PREFIX:PATH=../tdlib ..
+          cmake -A x64 -DTD_ENABLE_MULTI_PROCESSOR_COMPILATION=ON -DTD_ENABLE_PCH=ON -DOPENSSL_ROOT_DIR=C:/deps -DZLIB_ROOT=C:/deps -DZLIB_USE_STATIC_LIBS=TRUE -DGPERF_EXECUTABLE=C:/deps/vcpkg_installed/x64-windows/tools/gperf.exe -DCMAKE_INSTALL_PREFIX:PATH=../tdlib ..
           cmake --build . --target install --config Release -j3
           cd ../..
           ls -l td/tdlib
           echo "${{ github.workspace }}/td/tdlib/bin" >> $GITHUB_PATH
           echo "C:/deps/bin" >> $GITHUB_PATH
-          echo "C:/deps/vcpkg_installed/x64-windows/bin" >> $GITHUB_PATH
 
       - name: Build wheels
         shell: bash
@@ -235,6 +256,7 @@ jobs:
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
       AWSLC_VERSION: ${{ needs.prepare.outputs.AWSLC_VERSION }}
+      ZLIB_NG_VERSION: ${{ needs.prepare.outputs.ZLIB_NG_VERSION }}
 
     steps:
       - uses: actions/checkout@v6
@@ -258,7 +280,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/deps
-          key: deps-macos-${{ env.AWSLC_VERSION }}-${{ hashFiles('.github/workflows/build_wheels.yml') }}
+          key: deps-macos-${{ env.AWSLC_VERSION }}-${{ env.ZLIB_NG_VERSION }}-${{ hashFiles('.github/workflows/build_wheels.yml') }}
 
       - name: Build AWS-LC
         if: steps.deps.outputs.cache-hit != 'true'
@@ -277,7 +299,19 @@ jobs:
           make install DESTDIR="$HOME/deps"
           cd ../.. && rm -rf aws-lc
 
-      - name: Install AWS-LC
+      - name: Build zlib-ng
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: |
+          curl -fL -o zlib-ng.tar.gz "https://github.com/zlib-ng/zlib-ng/archive/refs/tags/$ZLIB_NG_VERSION.tar.gz"
+          mkdir zlib-ng
+          tar -xzf zlib-ng.tar.gz --strip-components=1 -C zlib-ng
+          rm zlib-ng.tar.gz
+          cmake -S zlib-ng -B zlib-ng/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local -DCMAKE_INSTALL_LIBDIR=lib \
+            -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DBUILD_SHARED_LIBS=OFF -DZLIB_COMPAT=ON -DBUILD_TESTING=OFF
+          DESTDIR="$HOME/deps" cmake --build zlib-ng/build --target install -j"$(sysctl -n hw.ncpu)"
+          rm -rf zlib-ng
+
+      - name: Install dependencies
         run: sudo cp -R ~/deps/usr/local/ /usr/local/
 
       - name: Build TDLib
@@ -301,6 +335,8 @@ jobs:
           cmake -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DOPENSSL_ROOT_DIR=/usr/local \
+            -DZLIB_ROOT=/usr/local \
+            -DZLIB_USE_STATIC_LIBS=TRUE \
             -DCMAKE_INSTALL_PREFIX:PATH=/usr/local \
             -DTD_ENABLE_LTO=ON \
             -DTD_ENABLE_PCH=ON ..

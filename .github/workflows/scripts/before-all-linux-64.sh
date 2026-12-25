@@ -31,12 +31,15 @@ if [ ! -d "$DEPS_DIR/usr/local" ]; then
   make install DESTDIR="$DEPS_DIR" || exit 1
   cd ../.. && rm -rf aws-lc
 
-  # zlib from source
-  git clone --depth 1 https://github.com/madler/zlib
-  cd zlib
-  ./configure --static
-  make install DESTDIR="$DEPS_DIR" || exit 1
-  cd .. && rm -rf zlib
+  # zlib-ng from source, as a static library with the zlib API
+  wget -O zlib-ng.tar.gz "https://github.com/zlib-ng/zlib-ng/archive/refs/tags/$ZLIB_NG_VERSION.tar.gz" || exit 1
+  mkdir zlib-ng
+  tar -xzf zlib-ng.tar.gz --strip-components=1 -C zlib-ng
+  rm zlib-ng.tar.gz
+  cmake -S zlib-ng -B zlib-ng/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_LIBDIR=lib \
+        -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DBUILD_SHARED_LIBS=OFF -DZLIB_COMPAT=ON -DBUILD_TESTING=OFF || exit 1
+  DESTDIR="$DEPS_DIR" cmake --build zlib-ng/build --target install -j$(($(nproc) + 2)) || exit 1
+  rm -rf zlib-ng
 fi
 
 cp -a "$DEPS_DIR/usr/local/." /usr/local/ || exit 1
@@ -58,7 +61,7 @@ s/^[[:space:]]*add_subdirectory(test)[[:space:]]*$/# add_subdirectory(test)/
 rm -rf build
 mkdir build
 cd build
-CC=/opt/rh/devtoolset-9/root/usr/bin/gcc CXX=/opt/rh/devtoolset-9/root/usr/bin/g++ cmake -G Ninja -DOPENSSL_ROOT_DIR=/usr/local -DZLIB_USE_STATIC_LIBS=TRUE -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX:PATH=/usr/local -DTD_ENABLE_PCH=ON ..
+CC=/opt/rh/devtoolset-9/root/usr/bin/gcc CXX=/opt/rh/devtoolset-9/root/usr/bin/g++ cmake -G Ninja -DOPENSSL_ROOT_DIR=/usr/local -DZLIB_ROOT=/usr/local -DZLIB_USE_STATIC_LIBS=TRUE -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX:PATH=/usr/local -DTD_ENABLE_PCH=ON ..
 cmake --build . --target install || exit 1
 ls -l /usr/local
 cd .. && rm -rf td
