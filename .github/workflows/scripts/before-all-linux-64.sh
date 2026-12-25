@@ -6,35 +6,41 @@ yum install -y devtoolset-9-gcc devtoolset-9-gcc-c++
 yum install -y wget gcc-c++ make git perl-IPC-Cmd gperf ninja-build
 /opt/python/cp313-cp313/bin/python -m pip install cmake
 
-# Go, aws-lc needs it to build
-GOARCH=$(uname -m | sed 's/^x86_64$/amd64/;s/^aarch64$/arm64/')
-wget -O go.tar.gz "https://go.dev/dl/go1.24.0.linux-$GOARCH.tar.gz" || exit 1
-tar -xzf go.tar.gz -C /usr/local
-rm go.tar.gz
-export PATH="/usr/local/go/bin:$PATH"
+# CI keeps the built libraries in this directory between runs
+DEPS_DIR=${DEPS_DIR:-/tmp/deps}
 
-# aws-lc from source, as shared libraries with versioned names (libssl-awslc.so)
-wget -O aws-lc.tar.gz "https://github.com/aws/aws-lc/archive/refs/tags/v$AWSLC_VERSION.tar.gz" || exit 1
-tar -xzf aws-lc.tar.gz
-rm aws-lc.tar.gz
-mv aws-lc-$AWSLC_VERSION aws-lc
-cd aws-lc
-mkdir build
-cd build
-cmake -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DENABLE_PRE_SONAME_BUILD=OFF \
-      -DBUILD_TESTING=OFF -DBUILD_TOOL=OFF -DCMAKE_INSTALL_LIBDIR=lib .. || exit 1
-make -j$(($(nproc) + 2)) || exit 1
-make install || exit 1
-ldconfig
-cd ../.. && rm -rf aws-lc
+if [ ! -d "$DEPS_DIR/usr/local" ]; then
+  # Go, aws-lc needs it to build
+  GOARCH=$(uname -m | sed 's/^x86_64$/amd64/;s/^aarch64$/arm64/')
+  wget -O go.tar.gz "https://go.dev/dl/go1.24.0.linux-$GOARCH.tar.gz" || exit 1
+  tar -xzf go.tar.gz -C /usr/local
+  rm go.tar.gz
+  export PATH="/usr/local/go/bin:$PATH"
 
-# zlib from source
-git clone --depth 1 https://github.com/madler/zlib
-cd zlib
-./configure --static
-make install || exit 1
+  # aws-lc from source, as shared libraries with versioned names (libssl-awslc.so)
+  wget -O aws-lc.tar.gz "https://github.com/aws/aws-lc/archive/refs/tags/v$AWSLC_VERSION.tar.gz" || exit 1
+  tar -xzf aws-lc.tar.gz
+  rm aws-lc.tar.gz
+  mv aws-lc-$AWSLC_VERSION aws-lc
+  cd aws-lc
+  mkdir build
+  cd build
+  cmake -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DENABLE_PRE_SONAME_BUILD=OFF \
+        -DBUILD_TESTING=OFF -DBUILD_TOOL=OFF -DCMAKE_INSTALL_LIBDIR=lib .. || exit 1
+  make -j$(($(nproc) + 2)) || exit 1
+  make install DESTDIR="$DEPS_DIR" || exit 1
+  cd ../.. && rm -rf aws-lc
+
+  # zlib from source
+  git clone --depth 1 https://github.com/madler/zlib
+  cd zlib
+  ./configure --static
+  make install DESTDIR="$DEPS_DIR" || exit 1
+  cd .. && rm -rf zlib
+fi
+
+cp -a "$DEPS_DIR/usr/local/." /usr/local/ || exit 1
 ldconfig
-cd .. && rm -rf zlib
 
 #Build TDLib
 git clone --depth 1 https://github.com/tdlib/td.git
