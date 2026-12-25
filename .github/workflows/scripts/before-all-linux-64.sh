@@ -6,14 +6,27 @@ yum install -y devtoolset-9-gcc devtoolset-9-gcc-c++
 yum install -y wget gcc-c++ make git perl-IPC-Cmd gperf ninja-build
 /opt/python/cp313-cp313/bin/python -m pip install cmake
 
-# openssl from source
-git clone --depth 1 --branch OpenSSL_1_1_1 https://github.com/openssl/openssl
-cd openssl
-./config
+# Go, aws-lc needs it to build
+GOARCH=$(uname -m | sed 's/^x86_64$/amd64/;s/^aarch64$/arm64/')
+wget -O go.tar.gz "https://go.dev/dl/go1.24.0.linux-$GOARCH.tar.gz" || exit 1
+tar -xzf go.tar.gz -C /usr/local
+rm go.tar.gz
+export PATH="/usr/local/go/bin:$PATH"
+
+# aws-lc from source, as shared libraries with versioned names (libssl-awslc.so)
+wget -O aws-lc.tar.gz "https://github.com/aws/aws-lc/archive/refs/tags/v$AWSLC_VERSION.tar.gz" || exit 1
+tar -xzf aws-lc.tar.gz
+rm aws-lc.tar.gz
+mv aws-lc-$AWSLC_VERSION aws-lc
+cd aws-lc
+mkdir build
+cd build
+cmake -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DENABLE_PRE_SONAME_BUILD=OFF \
+      -DBUILD_TESTING=OFF -DBUILD_TOOL=OFF -DCMAKE_INSTALL_LIBDIR=lib .. || exit 1
 make -j$(($(nproc) + 2)) || exit 1
-make install
+make install || exit 1
 ldconfig
-cd .. && rm -rf openssl
+cd ../.. && rm -rf aws-lc
 
 # zlib from source
 git clone --depth 1 https://github.com/madler/zlib
@@ -39,7 +52,7 @@ s/^[[:space:]]*add_subdirectory(test)[[:space:]]*$/# add_subdirectory(test)/
 rm -rf build
 mkdir build
 cd build
-CC=/opt/rh/devtoolset-9/root/usr/bin/gcc CXX=/opt/rh/devtoolset-9/root/usr/bin/g++ cmake -G Ninja -DOPENSSL_USE_STATIC_LIBS=TRUE -DZLIB_USE_STATIC_LIBS=TRUE -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX:PATH=/usr/local -DTD_ENABLE_PCH=ON ..
+CC=/opt/rh/devtoolset-9/root/usr/bin/gcc CXX=/opt/rh/devtoolset-9/root/usr/bin/g++ cmake -G Ninja -DOPENSSL_ROOT_DIR=/usr/local -DZLIB_USE_STATIC_LIBS=TRUE -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX:PATH=/usr/local -DTD_ENABLE_PCH=ON ..
 cmake --build . --target install || exit 1
 ls -l /usr/local
 cd .. && rm -rf td

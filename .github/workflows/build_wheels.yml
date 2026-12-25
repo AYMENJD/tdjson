@@ -11,6 +11,7 @@ jobs:
       LATEST_TDLIB_VERSION: ${{ steps.vars.outputs.LATEST_TDLIB_VERSION }}
       LATEST_TDLIB_COMMIT_HASH: ${{ steps.vars.outputs.LATEST_TDLIB_COMMIT_HASH }}
       PYPI_RELEASE_VERSION: ${{ steps.vars.outputs.PYPI_RELEASE_VERSION }}
+      AWSLC_VERSION: ${{ steps.awslc.outputs.AWSLC_VERSION }}
 
     steps:
       - uses: actions/checkout@v6
@@ -34,6 +35,21 @@ jobs:
           echo "LATEST_TDLIB_VERSION=$LATEST_TDLIB_VERSION" >> $GITHUB_OUTPUT
           echo "PYPI_RELEASE_VERSION=$PYPI_RELEASE_VERSION" >> $GITHUB_OUTPUT
 
+      - name: Fetch AWS-LC version
+        id: awslc
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          AWSLC_VERSION=$(curl -fsSL \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/aws/aws-lc/releases/latest" |
+            jq -er '.tag_name | strings | select(length > 0)' | sed 's/^v//')
+
+          echo "AWS-LC version: $AWSLC_VERSION"
+          echo "AWSLC_VERSION=$AWSLC_VERSION" >> $GITHUB_OUTPUT
+
       - name: Apply version changes
         run: |
           LATEST_TDLIB_VERSION=${{ steps.vars.outputs.LATEST_TDLIB_VERSION }}
@@ -56,6 +72,9 @@ jobs:
         runner: [ubuntu-latest, ubuntu-24.04-arm]
 
     runs-on: ${{ matrix.runner }}
+    env:
+      CIBW_ENVIRONMENT: AWSLC_VERSION=${{ needs.prepare.outputs.AWSLC_VERSION }}
+
     steps:
       - uses: actions/checkout@v6
 
@@ -87,6 +106,9 @@ jobs:
   windows-build:
     needs: prepare
     runs-on: windows-2022
+    env:
+      AWSLC_VERSION: ${{ needs.prepare.outputs.AWSLC_VERSION }}
+
     steps:
       - uses: actions/checkout@v6
 
@@ -104,6 +126,31 @@ jobs:
       - name: Install Python dependencies
         shell: bash
         run: python -m pip install --upgrade cibuildwheel
+
+      - name: Install NASM
+        shell: pwsh
+        run: |
+          choco install nasm --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $nasmDir = Join-Path $env:ProgramFiles 'NASM'
+          & (Join-Path $nasmDir 'nasm.exe') -v
+          Add-Content -Path $env:GITHUB_PATH -Value $nasmDir
+
+      - name: Build AWS-LC
+        shell: bash
+        run: |
+          curl -fL -o aws-lc.tar.gz "https://github.com/aws/aws-lc/archive/refs/tags/v$AWSLC_VERSION.tar.gz"
+          /c/Windows/System32/tar.exe -xf aws-lc.tar.gz
+          rm aws-lc.tar.gz
+          mv aws-lc-$AWSLC_VERSION aws-lc
+          cd aws-lc
+          mkdir build
+          cd build
+          cmake -A x64 -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DBUILD_TESTING=OFF -DBUILD_TOOL=OFF -DCMAKE_INSTALL_PREFIX=C:/deps ..
+          cmake --build . --config Release --target install -j
+          cd ../.. && rm -rf aws-lc
+          echo "C:/deps/bin" >> $GITHUB_PATH
 
       - name: Build TDLib
         shell: bash
@@ -124,11 +171,8 @@ jobs:
 
           cat << EOF > vcpkg.json
           {
-            "dependencies": [ "gperf", "openssl", "zlib" ],
-            "builtin-baseline": "afb2279ad78a7c29b5293d989b9a1a2ca00000cf",
-            "overrides": [
-              { "name": "openssl", "version": "1.1.1m" }
-            ]
+            "dependencies": [ "gperf", "zlib" ],
+            "builtin-baseline": "afb2279ad78a7c29b5293d989b9a1a2ca00000cf"
           }
           EOF
           git clone https://github.com/Microsoft/vcpkg.git
@@ -138,7 +182,7 @@ jobs:
           rm -rf build
           mkdir build
           cd build
-          cmake -A x64 -DTD_ENABLE_MULTI_PROCESSOR_COMPILATION=ON -DTD_ENABLE_PCH=ON -DCMAKE_INSTALL_PREFIX:PATH=../tdlib -DCMAKE_TOOLCHAIN_FILE:FILEPATH=../vcpkg/scripts/buildsystems/vcpkg.cmake ..
+          cmake -A x64 -DTD_ENABLE_MULTI_PROCESSOR_COMPILATION=ON -DTD_ENABLE_PCH=ON -DOPENSSL_ROOT_DIR=C:/deps -DCMAKE_INSTALL_PREFIX:PATH=../tdlib -DCMAKE_TOOLCHAIN_FILE:FILEPATH=../vcpkg/scripts/buildsystems/vcpkg.cmake ..
           cmake --build . --target install --config Release -j3
           cd ../..
           ls -l td/tdlib
@@ -164,6 +208,7 @@ jobs:
     runs-on: macos-latest
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
+      AWSLC_VERSION: ${{ needs.prepare.outputs.AWSLC_VERSION }}
 
     steps:
       - uses: actions/checkout@v6
@@ -182,13 +227,21 @@ jobs:
       - name: Install Python dependencies
         run: python -m pip install --upgrade cibuildwheel
 
-      - name: Build OpenSSL 1.1.1
+      - name: Build AWS-LC
         run: |
-          git clone --depth 1 --branch OpenSSL_1_1_1-stable https://github.com/openssl/openssl.git
-          cd openssl
-          perl ./Configure darwin64-arm64-cc --prefix=/usr/local --openssldir=/usr/local/openssl
-          make -j
-          sudo make install MANDIR=/usr/local/openssl/share/man MANSUFFIX=ssl
+          brew install go
+          curl -fL -o aws-lc.tar.gz "https://github.com/aws/aws-lc/archive/refs/tags/v$AWSLC_VERSION.tar.gz"
+          tar -xzf aws-lc.tar.gz
+          rm aws-lc.tar.gz
+          mv aws-lc-$AWSLC_VERSION aws-lc
+          cd aws-lc
+          mkdir build
+          cd build
+          cmake -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DBUILD_TESTING=OFF -DBUILD_TOOL=OFF \
+            -DCMAKE_INSTALL_PREFIX=/usr/local -DCMAKE_INSTALL_LIBDIR=lib ..
+          make -j"$(sysctl -n hw.ncpu)"
+          sudo make install
+          cd ../.. && sudo rm -rf aws-lc
 
       - name: Build TDLib
         run: |
