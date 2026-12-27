@@ -17,34 +17,35 @@
 namespace nb = nanobind;
 using bytes = nb::bytes;
 
-// TDLib aborts the process if it is read from two threads at the same time
-class ReceiveLock {
+// Marks that a thread is receiving updates. UpdateQueue is shared, so only one thread can use it at a time.
+// If td_receive is called from a second thread, it raises RuntimeError. Only close_clients() waits for the first one.
+class ReceiveGuard {
  public:
-  ReceiveLock() : is_locked_(!is_receiving_.exchange(true)) {
+  ReceiveGuard() : is_only_receiver_(!is_receiving_.exchange(true)) {
   }
-  ReceiveLock(const ReceiveLock &) = delete;
-  ReceiveLock &operator=(const ReceiveLock &) = delete;
-  ~ReceiveLock() {
-    unlock();
-  }
-
-  bool is_locked() const {
-    return is_locked_;
+  ReceiveGuard(const ReceiveGuard &) = delete;
+  ReceiveGuard &operator=(const ReceiveGuard &) = delete;
+  ~ReceiveGuard() {
+    release();
   }
 
-  void unlock() {
-    if (is_locked_) {
-      is_locked_ = false;
+  bool is_only_receiver() const {
+    return is_only_receiver_;
+  }
+
+  void release() {
+    if (is_only_receiver_) {
+      is_only_receiver_ = false;
       is_receiving_ = false;
     }
   }
 
  private:
   static std::atomic<bool> is_receiving_;
-  bool is_locked_;
+  bool is_only_receiver_;
 };
 
-std::atomic<bool> ReceiveLock::is_receiving_{false};
+std::atomic<bool> ReceiveGuard::is_receiving_{false};
 
 // Releases the GIL while TDLib is working.
 //
@@ -52,7 +53,7 @@ std::atomic<bool> ReceiveLock::is_receiving_{false};
 // if there is C++ code on the stack. So after start_exit() all other threads are stopped here and never ask for it.
 class ReleaseGil {
  public:
-  explicit ReleaseGil(ReceiveLock *lock = nullptr) : state_(PyEval_SaveThread()), lock_(lock) {
+  explicit ReleaseGil(ReceiveGuard *guard = nullptr) : state_(PyEval_SaveThread()), guard_(guard) {
     if (must_stop()) {
       stop();
     }
@@ -84,15 +85,15 @@ class ReleaseGil {
   static std::atomic<int> waiting_threads_;
 
   PyThreadState *state_;
-  ReceiveLock *lock_;
+  ReceiveGuard *guard_;
 
   static bool must_stop() {
     return is_exiting_ && exit_thread_ != PyThread_get_thread_ident();
   }
 
   void stop() {
-    if (lock_ != nullptr) {
-      lock_->unlock();
+    if (guard_ != nullptr) {
+      guard_->release();
     }
     while (true) {
       std::this_thread::sleep_for(std::chrono::hours(1));
@@ -105,7 +106,7 @@ std::atomic<unsigned long> ReleaseGil::exit_thread_{0};
 std::atomic<int> ReleaseGil::waiting_threads_{0};
 
 // Takes all updates that TDLib has ready at once, so the GIL is released one time for all of them and not for each.
-// Must be used only with a locked ReceiveLock.
+// Must be used only by the thread that is the only receiver, see ReceiveGuard.
 class UpdateQueue {
  public:
   bool empty() const {
@@ -247,8 +248,8 @@ std::optional<bytes> receive(double timeout) {
     throw nb::value_error("timeout must not be NaN");
   }
 
-  ReceiveLock lock;
-  if (!lock.is_locked()) {
+  ReceiveGuard guard;
+  if (!guard.is_only_receiver()) {
     PyErr_SetString(PyExc_RuntimeError, "td_receive must not be called simultaneously from two different threads");
     throw nb::python_error();
   }
@@ -257,7 +258,7 @@ std::optional<bytes> receive(double timeout) {
   while (updates.empty()) {
     bool is_last = !is_main_thread || timeout <= SIGNAL_CHECK_PERIOD;
     {
-      ReleaseGil release(&lock);
+      ReleaseGil release(&guard);
       updates.fill(is_last ? timeout : SIGNAL_CHECK_PERIOD);
     }
     if (!updates.empty()) {
@@ -306,8 +307,8 @@ void close_clients(double timeout) {
 
   auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(timeout);
   while (std::chrono::steady_clock::now() < deadline) {
-    ReceiveLock lock;
-    if (!lock.is_locked()) {
+    ReceiveGuard guard;
+    if (!guard.is_only_receiver()) {
       // another thread is still in td_receive, the responses will wake it up
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
       continue;
