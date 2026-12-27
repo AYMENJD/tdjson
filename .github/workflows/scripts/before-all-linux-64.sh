@@ -46,8 +46,9 @@ cp -a "$DEPS_DIR/usr/local/." /usr/local/ || exit 1
 ldconfig
 
 #Build TDLib
-git clone --depth 1 https://github.com/tdlib/td.git
+git clone --depth 100 https://github.com/tdlib/td.git
 cd td
+git checkout $TDLIB_COMMIT_HASH || exit 1
 sed -i '
 /^if (NOT CMAKE_CROSSCOMPILING)$/{
 N
@@ -64,5 +65,5 @@ cd build
 CC=/opt/rh/devtoolset-9/root/usr/bin/gcc CXX=/opt/rh/devtoolset-9/root/usr/bin/g++ cmake -G Ninja -DOPENSSL_ROOT_DIR=/usr/local -DZLIB_ROOT=/usr/local -DZLIB_USE_STATIC_LIBS=TRUE -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX:PATH=/usr/local -DTD_ENABLE_PCH=ON ..
 cmake --build . --target install || exit 1
 ls -l /usr/local
-cd .. && rm -rf td
+cd ../.. && rm -rf td
 ldconfig

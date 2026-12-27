@@ -85,6 +85,7 @@ jobs:
         AWSLC_VERSION=${{ needs.prepare.outputs.AWSLC_VERSION }}
         ZLIB_NG_VERSION=${{ needs.prepare.outputs.ZLIB_NG_VERSION }}
         DEPS_DIR=/host/home/runner/deps
+        TDLIB_COMMIT_HASH=${{ needs.prepare.outputs.LATEST_TDLIB_COMMIT_HASH }}
 
     steps:
       - uses: actions/checkout@v6
@@ -126,6 +127,7 @@ jobs:
     env:
       AWSLC_VERSION: ${{ needs.prepare.outputs.AWSLC_VERSION }}
       ZLIB_NG_VERSION: ${{ needs.prepare.outputs.ZLIB_NG_VERSION }}
+      TDLIB_COMMIT_HASH: ${{ needs.prepare.outputs.LATEST_TDLIB_COMMIT_HASH }}
 
     steps:
       - uses: actions/checkout@v6
@@ -212,8 +214,9 @@ jobs:
         shell: bash
 
         run: |
-          git clone --depth 1 https://github.com/tdlib/td.git
+          git clone --depth 100 https://github.com/tdlib/td.git
           cd td
+          git checkout $TDLIB_COMMIT_HASH
           sed -i '
           /^if[[:space:]]*(NOT CMAKE_CROSSCOMPILING)[[:space:]]*$/{
             N
@@ -257,6 +260,7 @@ jobs:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
       AWSLC_VERSION: ${{ needs.prepare.outputs.AWSLC_VERSION }}
       ZLIB_NG_VERSION: ${{ needs.prepare.outputs.ZLIB_NG_VERSION }}
+      TDLIB_COMMIT_HASH: ${{ needs.prepare.outputs.LATEST_TDLIB_COMMIT_HASH }}
 
     steps:
       - uses: actions/checkout@v6
@@ -316,8 +320,9 @@ jobs:
 
       - name: Build TDLib
         run: |
-          git clone https://github.com/tdlib/td.git
+          git clone --depth 100 https://github.com/tdlib/td.git
           cd td
+          git checkout $TDLIB_COMMIT_HASH
           sed -i '' '
           /^if[[:space:]]*(NOT CMAKE_CROSSCOMPILING)[[:space:]]*$/{
             N
