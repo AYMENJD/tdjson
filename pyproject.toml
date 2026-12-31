@@ -7,7 +7,7 @@ name = "tdjson"
 dynamic = ["version"]
 description = "High-performance Python bindings for TDLib with native speed and prebuilt binaries for Linux, Windows, and macOS"
 readme = "README.md"
-authors = [{ name = "AYMEN", email = "let.me.code.safe@gmail.com" }]
+authors = [{ name = "AYMEN", email = "aymenjd@outlook.sa" }]
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
